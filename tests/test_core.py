@@ -30,8 +30,8 @@ def test_shared_model_has_isolated_workspaces(four_player: MikiriModelHandle) ->
             np.testing.assert_array_equal(actual.argmax(axis = 1), reference.argmax(axis = 1))
 
 
-def test_library_reuses_scratch_across_models_and_threads(build) -> None:
-    library = MikiriLibrary(build / "libmikiri_c.so")
+def test_library_reuses_scratch_across_models_and_threads(lib_path) -> None:
+    library = MikiriLibrary(lib_path)
     first = library.load_bytes(package(manifest(4, matrix_dtype = "fp32", outcome = True)))
     second = library.load_bytes(package(manifest(3, matrix_dtype = "bf16", outcome = False)))
 
@@ -57,8 +57,8 @@ def test_library_reuses_scratch_across_models_and_threads(build) -> None:
     assert library._idle_workspaces == []
 
 
-def test_overlapping_calls_hold_exclusive_scratch_even_on_failure(build) -> None:
-    library = MikiriLibrary(build / "libmikiri_c.so")
+def test_overlapping_calls_hold_exclusive_scratch_even_on_failure(lib_path) -> None:
+    library = MikiriLibrary(lib_path)
     model = library.load_bytes(package(manifest(4, matrix_dtype = "fp32", outcome = False)))
     with library._workspace() as first:
         with pytest.raises(RuntimeError, match = "interrupted"):

@@ -2,11 +2,23 @@
 
 from pathlib import Path
 import subprocess
+import sys
 
 import pytest
 
 from mikiri import MikiriLibrary, MikiriModelHandle
 from packages import manifest, package
+
+
+def shared_library(build: Path) -> Path:
+    if sys.platform == "darwin":
+        return build / "libmikiri_c.dylib"
+    if sys.platform == "win32":
+        for name in ("mikiri_c.dll", "libmikiri_c.dll"):
+            if (build / name).exists():
+                return build / name
+        return build / "mikiri_c.dll"
+    return build / "libmikiri_c.so"
 
 
 @pytest.fixture(scope = "session")
@@ -19,8 +31,13 @@ def build() -> Path:
 
 
 @pytest.fixture(scope = "session")
-def lib(build: Path) -> MikiriLibrary:
-    return MikiriLibrary(build / "libmikiri_c.so")
+def lib_path(build: Path) -> Path:
+    return shared_library(build)
+
+
+@pytest.fixture(scope = "session")
+def lib(lib_path: Path) -> MikiriLibrary:
+    return MikiriLibrary(lib_path)
 
 
 @pytest.fixture(scope = "session")

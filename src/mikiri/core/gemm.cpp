@@ -2,7 +2,15 @@
 
 #include <stdexcept>
 
-#if defined(__AVX512F__)
+#if defined(MIKIRI_USE_ACCELERATE)
+#include <Availability.h>
+#if !defined(ACCELERATE_NEW_LAPACK) && defined(__MAC_13_3) && \
+    (!defined(__MAC_OS_X_VERSION_MIN_REQUIRED) || __MAC_OS_X_VERSION_MIN_REQUIRED >= __MAC_13_3)
+#define ACCELERATE_NEW_LAPACK
+#endif
+#include <Accelerate/Accelerate.h>
+#include <vector>
+#elif defined(__AVX512F__)
 #include <immintrin.h>
 #elif defined(__AVX2__) && defined(__FMA__)
 #include <immintrin.h>
@@ -13,7 +21,58 @@
 namespace mikiri {
 namespace {
 
-#if defined(__AVX512F__)
+#if defined(MIKIRI_USE_ACCELERATE)
+void gemm_nt_f32_f32_impl(
+    int32_t M, int32_t N, int32_t K,
+    const float* A, const float* B, const float* bias, float* C, bool add_to_c
+) {
+    if (M <= 0 || N <= 0) return;
+    if (K > 0) {
+        cblas_sgemm(
+            CblasRowMajor,
+            CblasNoTrans,
+            CblasTrans,
+            M,
+            N,
+            K,
+            1.0f,
+            A,
+            K,
+            B,
+            K,
+            add_to_c ? 1.0f : 0.0f,
+            C,
+            N
+        );
+    } else if (!add_to_c) {
+        std::memset(C, 0, static_cast<size_t>(M) * static_cast<size_t>(N) * sizeof(float));
+    }
+    if (bias) {
+        for (int32_t m = 0; m < M; ++m) {
+            float* row = C + static_cast<size_t>(m) * static_cast<size_t>(N);
+            vDSP_vadd(row, 1, bias, 1, row, 1, static_cast<vDSP_Length>(N));
+        }
+    }
+}
+
+void gemm_nt_f32_bf16_impl(
+    int32_t M, int32_t N, int32_t K,
+    const float* A, const uint16_t* B, const float* bias, float* C, bool add_to_c
+) {
+    if (M <= 0 || N <= 0) return;
+    if (K <= 0) {
+        gemm_nt_f32_f32_impl(M, N, K, A, nullptr, bias, C, add_to_c);
+        return;
+    }
+    const size_t n_elems = static_cast<size_t>(N) * static_cast<size_t>(K);
+    std::vector<float> tmp(n_elems);
+    for (size_t i = 0; i < n_elems; ++i) {
+        tmp[i] = bf16_to_f32(B[i]);
+    }
+    gemm_nt_f32_f32_impl(M, N, K, A, tmp.data(), bias, C, add_to_c);
+}
+
+#elif defined(__AVX512F__)
 inline float hsum_f32x16(__m512 v) {
     return _mm512_reduce_add_ps(v);
 }
@@ -493,7 +552,15 @@ void MIKIRI_GEMM(
         throw std::runtime_error("mikiri: linear_f32 weight shape mismatch");
     }
     if (B.dtype == DType::BF16) {
+#if defined(MIKIRI_USE_ACCELERATE)
+        if (B.f32_unpacked != nullptr) {
+            gemm_nt_f32_f32_impl(M, N, K, A, B.f32_unpacked, bias, C, add_to_c);
+        } else {
+            gemm_nt_f32_bf16_impl(M, N, K, A, B.bf16(), bias, C, add_to_c);
+        }
+#else
         gemm_nt_f32_bf16_impl(M, N, K, A, B.bf16(), bias, C, add_to_c);
+#endif
     } else if (B.dtype == DType::F32) {
         gemm_nt_f32_f32_impl(M, N, K, A, B.f32(), bias, C, add_to_c);
     } else {

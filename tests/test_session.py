@@ -719,13 +719,13 @@ def test_bot_reaches_the_viewer_cells(four_player: MikiriModelHandle) -> None:
     np.testing.assert_array_equal(delta[34, 48:52], [6, 0, -6, 0])
 
 
-def test_catalog_is_per_engine_and_stable_until_restart(build, tmp_path):
+def test_catalog_is_per_engine_and_stable_until_restart(build, lib_path, tmp_path):
     import json
     import shutil
 
     path = tmp_path / "配置"
     path.mkdir()
-    library = shutil.copy(build / "libmikiri_c.so", path)
+    library = shutil.copy(lib_path, path)
     config = path / "mikiri.json"
     bots = json.loads((build / "mikiri.json").read_text())
     bots["3"]["extra"] = [2, 4, 2]

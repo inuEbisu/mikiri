@@ -392,6 +392,84 @@ void MikiriModel::parse_and_validate() {
         outcome_temperature_b = require_tensor(tensors_, "outcome.temperature.bias", DType::F32, {1});
         outcome_entry_inv_freq = build_inv_freq(os.width, as.rope_base);
     }
+
+#if defined(MIKIRI_USE_ACCELERATE)
+    // Pre-unpack BF16 2D matrix weights into model-owned FP32 storage once at load time
+    // so Apple Accelerate cblas_sgemm runs lock-free with zero global state or leaks.
+    if (md == DType::BF16) {
+        std::vector<TensorView*> bf16_weights;
+        bf16_weights.reserve(actor_blocks.size() * 12 + outcome_blocks.size() * 6 + 7);
+        auto collect = [&](TensorView& tv) {
+            if (tv.dtype == DType::BF16 && tv.data != nullptr && tv.shape.size() == 2) {
+                bf16_weights.push_back(&tv);
+            }
+        };
+        for (ActorBlockWeights& b : actor_blocks) {
+            collect(b.pre_spatial_qkv);
+            collect(b.pre_spatial_output);
+            collect(b.pre_ffn_up);
+            collect(b.pre_ffn_down);
+            collect(b.temporal_qkv);
+            collect(b.temporal_output);
+            collect(b.mid_ffn_up);
+            collect(b.mid_ffn_down);
+            collect(b.post_spatial_qkv);
+            collect(b.post_spatial_output);
+            collect(b.post_ffn_up);
+            collect(b.post_ffn_down);
+        }
+        collect(actor_readout_tile_w);
+        collect(actor_readout_global_w);
+        if (manifest_.outcome.present) {
+            for (OutcomeBlockWeights& b : outcome_blocks) {
+                collect(b.temporal_query);
+                collect(b.temporal_output);
+                collect(b.spatial_query);
+                collect(b.spatial_output);
+                if (manifest_.outcome.ffn_kind == "swiglu") {
+                    collect(b.ffn_gate_value);
+                    collect(b.ffn_output);
+                } else {
+                    collect(b.ffn_up);
+                    collect(b.ffn_down);
+                }
+            }
+            collect(outcome_readout_tile_w);
+            collect(outcome_readout_global_w);
+            collect(outcome_tile_danger_w);
+            collect(outcome_value_w);
+            collect(outcome_temperature_w);
+        }
+
+        constexpr size_t kAlignFloats = 16;  // 64-byte alignment per weight matrix
+        size_t total_floats = 0;
+        for (const TensorView* tv : bf16_weights) {
+            const size_t n = static_cast<size_t>(tv->numel());
+            if (n > std::numeric_limits<size_t>::max() - (kAlignFloats - 1)) {
+                throw std::runtime_error("mikiri: unpacked BF16 storage size overflow");
+            }
+            const size_t aligned = (n + (kAlignFloats - 1)) & ~(kAlignFloats - 1);
+            if (aligned > std::numeric_limits<size_t>::max() - total_floats) {
+                throw std::runtime_error("mikiri: unpacked BF16 storage size overflow");
+            }
+            total_floats += aligned;
+        }
+        accel_f32_storage_.resize(total_floats);
+        float* dst = accel_f32_storage_.data();
+        for (TensorView* tv : bf16_weights) {
+            const size_t n = static_cast<size_t>(tv->numel());
+            const size_t aligned = (n + (kAlignFloats - 1)) & ~(kAlignFloats - 1);
+            const uint8_t* src = tv->data;
+            for (size_t i = 0; i < n; ++i) {
+                uint16_t bits = 0;
+                std::memcpy(&bits, src + i * sizeof(uint16_t), sizeof(bits));
+                dst[i] = bf16_to_f32_scalar(bits);
+            }
+            tv->f32_unpacked = dst;
+            dst += aligned;
+        }
+    }
+#endif
 }
 
 }  // namespace mikiri

@@ -7,8 +7,19 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 option(MIKIRI_ENABLE_NATIVE_ARCH "Enable -march=native for Release server builds" OFF)
+option(MIKIRI_USE_ACCELERATE "Use Apple Accelerate BLAS (cblas_sgemm) for matrix multiplication on macOS" ON)
 option(MIKIRI_BUILD_SHARED "Build shared C ABI library (libmikiri_c)" ON)
 option(MIKIRI_BUILD_CLI "Build standalone mikiri-cli MJAI executable" ON)
+
+set(MIKIRI_HAS_ACCELERATE OFF)
+if(APPLE AND NOT EMSCRIPTEN AND MIKIRI_USE_ACCELERATE)
+    find_library(ACCELERATE_FRAMEWORK Accelerate)
+    if(ACCELERATE_FRAMEWORK)
+        set(MIKIRI_HAS_ACCELERATE ON)
+    else()
+        message(WARNING "MIKIRI_USE_ACCELERATE is ON but Apple Accelerate framework was not found; falling back to default GEMM")
+    endif()
+endif()
 
 set(MIKIRI_ALL_SOURCES
     src/mikiri/core/model.cpp
@@ -25,7 +36,7 @@ set(MIKIRI_ALL_SOURCES
 
 # Keep the rest of the program at the baseline ISA. Each object instantiates the
 # same matrix interface with the compiler flags for one existing kernel.
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$" AND NOT EMSCRIPTEN)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$" AND NOT EMSCRIPTEN AND NOT MIKIRI_HAS_ACCELERATE)
     foreach(isa IN ITEMS baseline avx2 avx512)
         add_library(mikiri_gemm_${isa} OBJECT src/mikiri/core/gemm.cpp)
         target_include_directories(mikiri_gemm_${isa} PRIVATE src)
@@ -51,6 +62,10 @@ endfunction()
 add_library(mikiri_core STATIC ${MIKIRI_ALL_SOURCES})
 target_link_libraries(mikiri_core PRIVATE ${CMAKE_DL_LIBS})
 target_include_directories(mikiri_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(MIKIRI_HAS_ACCELERATE)
+    target_compile_definitions(mikiri_core PUBLIC MIKIRI_USE_ACCELERATE=1)
+    target_link_libraries(mikiri_core PUBLIC ${ACCELERATE_FRAMEWORK})
+endif()
 
 if(NOT MSVC)
     target_compile_options(mikiri_core PRIVATE -Wall -Wextra -Wpedantic)
@@ -67,6 +82,10 @@ if(MIKIRI_BUILD_SHARED AND NOT EMSCRIPTEN)
     mikiri_copy_catalog(mikiri_c)
     target_link_libraries(mikiri_c PRIVATE ${CMAKE_DL_LIBS})
     target_include_directories(mikiri_c PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    if(MIKIRI_HAS_ACCELERATE)
+        target_compile_definitions(mikiri_c PRIVATE MIKIRI_USE_ACCELERATE=1)
+        target_link_libraries(mikiri_c PRIVATE ${ACCELERATE_FRAMEWORK})
+    endif()
     if(NOT MSVC)
         target_compile_options(mikiri_c PRIVATE -Wall -Wextra -Wpedantic)
         if(MIKIRI_ENABLE_NATIVE_ARCH AND CMAKE_BUILD_TYPE STREQUAL "Release")

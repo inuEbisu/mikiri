@@ -82,6 +82,9 @@ struct TensorView {
     std::vector<int64_t> shape;
     const uint8_t* data = nullptr;
     size_t nbytes = 0;
+#if defined(MIKIRI_USE_ACCELERATE)
+    const float* f32_unpacked = nullptr;
+#endif
 
     int64_t numel() const {
         int64_t n = 1;
@@ -180,6 +183,9 @@ private:
     void parse_and_validate();
 
     std::vector<uint8_t> storage_;
+#if defined(MIKIRI_USE_ACCELERATE)
+    std::vector<float> accel_f32_storage_;
+#endif
     Sha256::Digest identity_;
     MikiriManifest manifest_;
     std::unordered_map<std::string, TensorView> tensors_;
